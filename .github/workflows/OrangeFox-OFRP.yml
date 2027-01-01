@@ -54,7 +54,8 @@ on:
 jobs:
   build:
     name: Build OFRP by ${{ github.actor }}
-    runs-on: ubuntu-latest
+    # Android 12.1 sources do not build with the Python 3.12 of ubuntu-latest
+    runs-on: ubuntu-22.04
     if: github.event.repository.owner.id == github.event.sender.id
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -129,6 +130,9 @@ jobs:
         export ALLOW_MISSING_DEPENDENCIES=true
         set -e
         ${{ steps.fox_branch.outputs.value }}
+        # OrangeFox packages a vendor_boot recovery from its hook on the
+        # recoveryimage target, which the vendorboot target alone skips
+        if [ "${{ github.event.inputs.BUILD_TARGET }}" == 'vendorboot' ]; then mka adbd recoveryimage; fi
 
     - name: Set Build Date # For Build Date Info, currently using Asia/Manila
       run: |
@@ -150,12 +154,19 @@ jobs:
             echo "Recovery out directory is empty."
         fi
 
+    - name: Compress image for release (XZ -9e)
+      if: env.CHECK_IMG_IS_OK == 'true'
+      run: |
+        cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ github.event.inputs.MANIFEST_BRANCH }}/out/target/product/${{ github.event.inputs.DEVICE_NAME }}
+        xz -T1 -9e -- OrangeFox*.img
+        echo "MD5_IMG=$(md5sum OrangeFox*.img.xz | cut -d ' ' -f 1)" >> $GITHUB_ENV
+
     - name: Upload to Release
-      if: env.CHECK_IMG_IS_OK == 'true' && env.CHECK_ZIP_IS_OK == 'true'
+      if: env.CHECK_IMG_IS_OK == 'true' || env.CHECK_ZIP_IS_OK == 'true'
       uses: softprops/action-gh-release@v1
       with:
         files: |
-          OrangeFox/fox_${{ github.event.inputs.MANIFEST_BRANCH }}/out/target/product/${{ github.event.inputs.DEVICE_NAME }}/OrangeFox*.img
+          OrangeFox/fox_${{ github.event.inputs.MANIFEST_BRANCH }}/out/target/product/${{ github.event.inputs.DEVICE_NAME }}/OrangeFox*.img.xz
           OrangeFox/fox_${{ github.event.inputs.MANIFEST_BRANCH }}/out/target/product/${{ github.event.inputs.DEVICE_NAME }}/OrangeFox*.zip
         name: Unofficial OrangeFox for ${{ github.event.inputs.DEVICE_NAME }} // ${{ env.BUILD_DATE }}
         tag_name: ${{ github.run_id }}
@@ -163,7 +174,8 @@ jobs:
           Build: ${{ github.event.inputs.MANIFEST_BRANCH }}
           Device: [Device Tree/Branch](${{ github.event.inputs.DEVICE_TREE }}/tree/${{ github.event.inputs.DEVICE_TREE_BRANCH }})
           Commit: Most recent [commit](${{ github.event.inputs.DEVICE_TREE }}/commit/${{ env.COMMIT_ID }}) during building.
-          MD5 (img): ${{ env.MD5_IMG }}
+          Image download: `.img.xz` (xz -9e).
+          MD5 (img.xz): ${{ env.MD5_IMG }}
           MD5 (zip): ${{ env.MD5_ZIP }}
           
     - name: Run LDCheck
